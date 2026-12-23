@@ -75,6 +75,68 @@ describe('Fetcher FlareSolverr', () => {
 
     expect(flareSolverrBodies).toHaveLength(0);
   });
+
+  describe('idle sessions', () => {
+    const destroyed = () => flareSolverrBodies.filter(body => body['cmd'] === 'sessions.destroy');
+
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+    });
+
+    afterEach(() => {
+      delete process.env['FLARESOLVERR_SESSION_IDLE_TIMEOUT'];
+      jest.useRealTimers();
+    });
+
+    test('destroys each session once after it was idle', async () => {
+      await fetcher.text(ctx, new URL('https://a.example/page'));
+      await fetcher.text(ctx, new URL('https://b.example/page'));
+
+      await jest.advanceTimersByTimeAsync(119000);
+      expect(destroyed()).toHaveLength(0);
+
+      await jest.advanceTimersByTimeAsync(600000);
+      expect(destroyed().map(body => body['session'])).toEqual([flareSolverrBodies[0]?.['session'], flareSolverrBodies[1]?.['session']]);
+    });
+
+    test('keeps sessions which are still used', async () => {
+      await fetcher.text(ctx, new URL('https://cf.example/1'));
+      await jest.advanceTimersByTimeAsync(90000);
+      await fetcher.text(ctx, new URL('https://cf.example/2'));
+      await jest.advanceTimersByTimeAsync(90000);
+      expect(destroyed()).toHaveLength(0);
+
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(destroyed()).toHaveLength(1);
+    });
+
+    test('respects the configured timeout', async () => {
+      process.env['FLARESOLVERR_SESSION_IDLE_TIMEOUT'] = '5000';
+      await fetcher.text(ctx, new URL('https://cf.example/page'));
+
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(destroyed()).toHaveLength(1);
+    });
+
+    test('destroys sessions of failed challenges and survives errors while doing so', async () => {
+      const request = jest.fn(async (config: AxiosRequestConfig) => {
+        if ((config.url as string).startsWith('http://flaresolverr:8191')) {
+          flareSolverrBodies.push(config.data as Record<string, unknown>);
+          return { status: 500, statusText: 'Internal Server Error', headers: {}, data: '' };
+        }
+
+        return challenge();
+      });
+      fetcher = new Fetcher({ request } as unknown as AxiosInstance, logger);
+
+      await expect(fetcher.text(ctx, new URL('https://cf.example/1'))).rejects.toThrow();
+      await jest.advanceTimersByTimeAsync(120000);
+      expect(destroyed()).toHaveLength(1);
+
+      await expect(fetcher.text(ctx, new URL('https://cf.example/2'))).rejects.toThrow();
+      expect(flareSolverrBodies).toHaveLength(3);
+    });
+  });
 });
 
 describe('Fetcher isSlowDownload', () => {

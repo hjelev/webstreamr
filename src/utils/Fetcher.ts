@@ -61,6 +61,7 @@ export class Fetcher {
   private readonly DEFAULT_TIMEOUTS_COUNT_THROW = 30;
   private readonly TIMEOUT_CACHE_TTL = 60 * 60 * 1000; // 1h
   private readonly FLARESOLVERR_CACHE_TTL = 15 * 60 * 1000; // 15m
+  private readonly DEFAULT_FLARESOLVERR_SESSION_IDLE_TIMEOUT = 2 * 60 * 1000; // 2m
   private readonly MAX_WAIT_RETRY_AFTER = 10000;
   private readonly SPEED_PROBE_BYTES = 1048576; // 1 MB
   private readonly SPEED_PROBE_TIMEOUT = 2000;
@@ -84,6 +85,7 @@ export class Fetcher {
 
   private readonly flareSolverrCache = new Cacheable({ primary: new Keyv({ store: new CacheableMemory({ lruSize: 1024 }) }) });
   private readonly flareSolverrMutexes = new Map<string, Mutex>();
+  private readonly flareSolverrIdleTimers = new Map<string, NodeJS.Timeout>();
 
   private gotScraping: Promise<GotScraping | undefined> | undefined;
   private readonly gotScrapingFailedHosts = new Cacheable({ primary: new Keyv({ store: new CacheableMemory({ lruSize: 1024 }) }) });
@@ -316,7 +318,10 @@ export class Fetcher {
         this.flareSolverrMutexes.set(session, mutex);
       }
 
-      const challengeResult = await mutex.runExclusive(async () => {
+      const sessionMutex = mutex;
+      const challengeResult = await sessionMutex.runExclusive(async () => {
+        clearTimeout(this.flareSolverrIdleTimers.get(session));
+
         this.logger.info(`Query FlareSolverr for ${url.href}`, ctx);
 
         // solving can take longer than 15s on slow hardware, e.g. a Raspberry Pi
@@ -334,7 +339,12 @@ export class Fetcher {
         };
 
         const requestConfig: CustomRequestConfig = { method: 'POST', data, headers: { 'Content-Type': 'application/json' }, timeout: maxTimeout + 5000, queueTimeout: 60000 + maxTimeout };
-        return JSON.parse((await this.queuedFetch(ctx, new URL('/v1', flareSolverrEndpoint), requestConfig)).data) as FlareSolverrResult;
+        try {
+          return JSON.parse((await this.queuedFetch(ctx, new URL('/v1', flareSolverrEndpoint), requestConfig)).data) as FlareSolverrResult;
+        } finally {
+          // failed challenges leave a browser running, too
+          this.scheduleFlareSolverrSessionDestroy(ctx, flareSolverrEndpoint, session, sessionMutex);
+        }
       });
 
       if (challengeResult.status !== 'ok') {
@@ -399,6 +409,36 @@ export class Fetcher {
 
     throw new HttpError(url, response.status, response.statusText, response.headers);
   };
+
+  /**
+   * FlareSolverr keeps one browser per session and only checks session_ttl_minutes when the session is used again.
+   * Without this, browsers of hosts which are not queried anymore would stay open and use up memory forever.
+   */
+  private scheduleFlareSolverrSessionDestroy(ctx: Context, flareSolverrEndpoint: string, session: string, mutex: Mutex): void {
+    const idleTimeout = parseInt(envGet('FLARESOLVERR_SESSION_IDLE_TIMEOUT') ?? '') || this.DEFAULT_FLARESOLVERR_SESSION_IDLE_TIMEOUT;
+
+    const timer = setTimeout(() => {
+      // the mutex makes new requests wait until the old browser is gone
+      void mutex.runExclusive(async () => {
+        this.flareSolverrIdleTimers.delete(session);
+        this.logger.info(`Destroy idle FlareSolverr session ${session}`, ctx);
+
+        try {
+          await this.queuedFetch(ctx, new URL('/v1', flareSolverrEndpoint), {
+            method: 'POST',
+            data: { cmd: 'sessions.destroy', session },
+            headers: { 'Content-Type': 'application/json' },
+            timeout: 30000,
+          });
+        } catch (error) {
+          this.logger.warn(`Could not destroy FlareSolverr session ${session}: ${error}`, ctx);
+        }
+      });
+    }, idleTimeout);
+    timer.unref();
+
+    this.flareSolverrIdleTimers.set(session, timer);
+  }
 
   private async increaseTimeoutsCount(url: URL) {
     await this.timeoutsCountMutex.runExclusive(async () => {

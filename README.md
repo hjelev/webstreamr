@@ -205,6 +205,7 @@ All layers are stored in memory and in SQLite files under [`CACHE_DIR`](#cache_d
 | [`DISABLED_EXTRACTORS`](#disabled_extractors) | — | Comma-separated extractors to disable. |
 | [`DISABLED_SOURCES`](#disabled_sources) | — | Comma-separated sources to disable. |
 | [`FLARESOLVERR_ENDPOINT`](#flaresolverr_endpoint) | — | FlareSolverr URL for Cloudflare-protected sites. |
+| [`FLARESOLVERR_SESSION_IDLE_TIMEOUT`](#flaresolverr_session_idle_timeout) | `120000` | Milliseconds before an unused FlareSolverr browser is closed. |
 | [`FLARESOLVERR_TIMEOUT`](#flaresolverr_timeout) | `15000` | Milliseconds FlareSolverr may take per challenge. |
 | [`HLS_PROXY_URL`](#hls_proxy_url) | add-on address | Separate public address for the HLS relay. |
 | [`HLS_PROXY_SECRET`](#hls_proxy_secret) | generated | Key signing relay links. |
@@ -243,6 +244,10 @@ Comma-separated list of sources to disable. E.g. `frembed,vidsrc`
 
 If domains show Cloudflare challenges, FlareSolverr can be used to work around them. E.g. `http://flaresolverr:8191`.
 Proxy configuration is passed through and only a single session is used to save resources. Byparr is not supported.
+
+#### `FLARESOLVERR_SESSION_IDLE_TIMEOUT`
+
+FlareSolverr runs one browser per Cloudflare-protected host. Milliseconds a browser may be unused before it is closed to free memory. Default: `120000`.
 
 #### `FLARESOLVERR_TIMEOUT`
 
@@ -300,7 +305,7 @@ MediaFlow Proxy can be self-hosted or bought as a bundle from [ElfHosted](https:
 - PixelServer / pixeldrain has a daily limit of 6 GB per IP: https://pixeldrain.dev
 - Dropload and SuperVideo do not work on Android, because Stremio does not send the `Referer` header correctly for HLS playlists: [stremio-bugs#2389](https://github.com/Stremio/stremio-bugs/issues/2389), maybe [#1579](https://github.com/Stremio/stremio-bugs/issues/1579)
 - MediaFlow Proxy has to be used inefficiently, because Stremio on Android and its players cannot handle HLS playlists with redirects: [stremio-bugs#1574](https://github.com/Stremio/stremio-bugs/issues/1574)
-- FlareSolverr cookies cannot be reused, most likely because Cloudflare uses TLS fingerprinting. FlareSolverr keeps one session per host, so it stays fast.
+- FlareSolverr cookies cannot be reused, most likely because Cloudflare uses TLS fingerprinting. FlareSolverr keeps one session per host while it is in use, so it stays fast.
 - VidSrc works but rate limits heavily, so it is only queried as fallback when nothing else is found.
 - RgShows detects shared usage and blocks IPs, so it only works on private instances.
 
